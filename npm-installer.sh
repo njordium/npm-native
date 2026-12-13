@@ -4,6 +4,10 @@
 #  No Docker  |  SQLite  |  Systemd / OpenRC  |  Team Njordium
 #  Script Authors: Kim Haverblad & Tommy Jansson
 #
+#  v1.3.10 — CDN ranges no longer trusted for X-Real-IP (upstream #6081),
+#    NPM_CDN_REAL_IP=yes keeps them; tar override ^8.1.8 (#6132);
+#    fix SIGPIPE abort in the backup inventory; Alpine stream.conf not reported.
+#
 #  v1.3.9 — pnpm 12: deny agent skills from @tanstack/react-table, explicit
 #    store when /tmp is another fs, drop unused uuid override (WARNs);
 #    remove a stale /usr/local pnpm that shadowed the new one.
@@ -102,7 +106,7 @@ fi
 # ---------------------------------------------------------------------------
 # NPM_VERSION: auto-resolved to latest GitHub release unless overridden.
 # The resolved version is shown in the splash and confirmed before install.
-SCRIPT_VERSION="1.3.9"           # installer script version
+SCRIPT_VERSION="1.3.10"          # installer script version
 NPM_VERSION="${NPM_VERSION:-}"   # empty = auto-detect latest
 NODE_MAJOR="${NODE_MAJOR:-22}"
 NPM_HOME="${NPM_HOME:-/opt/nginx-proxy-manager}"
@@ -123,6 +127,8 @@ LE_PRUNE="/usr/local/sbin/npm-certbot-prune"
 # Ubuntu keeps its own package under auto for now.
 # nginx.org = always use/switch to nginx.org, distro = always the OS package.
 NPM_NGINX_SOURCE="${NPM_NGINX_SOURCE:-auto}"
+# v1.3.10: yes = trust NPM's CDN ranges (ip_ranges.conf) for X-Real-IP (upstream #6081)
+NPM_CDN_REAL_IP="${NPM_CDN_REAL_IP:-no}"
 INSTALL_MODE=""   # fresh | update | verify  (set by mode selection below)
 VERBOSE=false     # true = show all step output, false = quiet (main steps only)
 
@@ -1106,6 +1112,23 @@ if [[ "${INSTALL_MODE}" == "verify" ]]; then
     else
         _pwarn "HSTS                 global \$hsts_header in ${_HSTS_OLD} file(s) ${G_DASH} one host's Sub-domains setting applies to all (run --update)"
     fi
+    # v1.3.10: CDN ranges trusted for X-Real-IP only on request (#6081)
+    if grep -q '^[[:space:]]*include /etc/nginx/conf.d/include/ip_ranges' /etc/nginx/nginx.conf 2>/dev/null; then
+        if [[ "${NPM_CDN_REAL_IP}" == "yes" ]]; then
+            _pok  "real IP              CDN ranges trusted (NPM_CDN_REAL_IP=yes)"
+        else
+            _pwarn "real IP              CDN ranges trusted for X-Real-IP ${G_DASH} clients can spoof their IP via a CDN (#6081, run --update)"
+        fi
+    else
+        _pok  "real IP              only local subnets trusted for X-Real-IP"
+    fi
+    _TAR_V=$(find "${NPM_HOME}/backend/node_modules" -path '*/node_modules/tar/package.json' -exec grep -hm1 -oP '"version":\s*"\K[0-9.]+' {} + 2>/dev/null | sort -V | head -1 || true)
+    if [[ -z "${_TAR_V}" ]]; then :
+    elif _ver_lt "${_TAR_V}" 8.0.2; then
+        _pwarn "backend tar          ${_TAR_V} has known CVEs (#6132) ${G_DASH} run --update"
+    else
+        _pok  "backend tar          ${_TAR_V}"
+    fi
     # v1.3.5: NPM 2.17 login rate limit keys on X-NPM-Peer-Addr, trusted only with the secret
     if [[ -s "${PEER_SECRET_ENV}" && -s "${PEER_SECRET_CONF}" ]] && grep -q 'X-NPM-Peer-Addr' /etc/nginx/nginx.conf 2>/dev/null \
         && [[ "$(stat -c %a "${PEER_SECRET_ENV}")" == 600 ]]; then
@@ -1548,7 +1571,7 @@ PYCHANGE
         _TOTAL_HUMAN=$(echo "${_TOTAL_BYTES}" | awk '{ s=$1; for(u="";s>=1024 && length(u)<3;u=substr("KMG",length(u)+1,1))s/=1024; printf("%.1f %sB", s, u) }')
         _OLDER_30=$(find "${_FOUND_BAKS[@]}" -maxdepth 0 -mtime +30 2>/dev/null | wc -l)
         _OLDEST=$(find "${_FOUND_BAKS[@]}" -maxdepth 0 -printf '%T@ %p
-' 2>/dev/null | sort -n | head -1 | awk '{print $2}')
+' 2>/dev/null | sort -n | awk 'NR==1{print $2}')  # v1.3.10: no head (SIGPIPE under pipefail)
         _OLDEST_DATE=$(stat -c '%y' "${_OLDEST}" 2>/dev/null | cut -d' ' -f1)
         echo ""
         info "Existing backup inventory:"
@@ -1587,6 +1610,8 @@ for _f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/* /etc/nginx/http.d/
     # skip the stock default sites shipped by Debian, Alpine and nginx.org
     [[ -e "${_f}" && "${_f}" != /etc/nginx/sites-enabled/default && "${_f}" != /etc/nginx/http.d/default.conf \
         && "${_f}" != /etc/nginx/conf.d/default.conf ]] || continue
+    # v1.3.10: stock file of Alpine's nginx-mod-stream
+    _is_alpine && [[ "${_f}" == /etc/nginx/conf.d/stream.conf ]] && continue
     _OLD_NGINX_FILES+="${_f#/etc/nginx/}"$'\n'
 done
 
@@ -2713,10 +2738,11 @@ onlyBuiltDependencies:
 #   glob v7/v10  -> v11 (security-deprecated by upstream maintainer)
 #   rimraf v3/v4 -> v6  (deprecated)
 #   tar v6       -> v7  (deprecated; sqlite3@6 drops the chain naturally)
+#   tar ^8.1.8 (v1.3.10, upstream #6132: CVEs fixed in 8.x; has CJS, Node 22+)
 overrides:
   glob: ^11.0.0
   rimraf: ^6.0.0
-  tar: ^7.0.0
+  tar: ^8.1.8
 
 # v1.1.16: suppress noise for transitively-pulled deprecated packages with
 # no working replacement (they are deep inside the bcrypt / sqlite3 /
@@ -3151,11 +3177,11 @@ http {
     access_log __NPM_DATA__/logs/fallback_access.log standard;
     error_log  __NPM_DATA__/logs/fallback_error.log  warn;
 
-    # ── Real IP — trust local subnets and CDN ranges ───────────────────────────
+    # ── Real IP — trust local subnets (CDN ranges: NPM_CDN_REAL_IP=yes) ─────────
     set_real_ip_from 10.0.0.0/8;
     set_real_ip_from 172.16.0.0/12;
     set_real_ip_from 192.168.0.0/16;
-    include /etc/nginx/conf.d/include/ip_ranges[.]conf;
+    __CDN_REAL_IP__
     real_ip_header    X-Real-IP;
     real_ip_recursive on;
 
@@ -3240,6 +3266,16 @@ NGINX_CONF
 # escaping dozens of nginx $ variables)
 sed -i "s|__NPM_HOME__|${NPM_HOME}|g; s|__NPM_DATA__|${NPM_DATA}|g; s|__NGINX_USER__|${NGINX_USER}|; s|__NGINX_PID__|${NGINX_PID}|; s|__NGINX_MODULES__|${NGINX_MODULES_GLOB}|; s|__PEER_SECRET_CONF__|${PEER_SECRET_CONF}|" /etc/nginx/nginx.conf
 
+# v1.3.10: anyone can send X-Real-IP through a CDN, so its ranges are opt-in (#6081)
+if [[ "${NPM_CDN_REAL_IP}" == "yes" ]]; then
+    sed -i 's|__CDN_REAL_IP__|include /etc/nginx/conf.d/include/ip_ranges[.]conf;|' /etc/nginx/nginx.conf
+else
+    sed -i 's|__CDN_REAL_IP__|# CDN ranges not trusted (upstream #6081); NPM_CDN_REAL_IP=yes to enable|' /etc/nginx/nginx.conf
+    if grep -q '^[[:space:]]*include /etc/nginx/conf.d/include/ip_ranges' "${_OLD_NGINX_CONF}" 2>/dev/null; then
+        warn "X-Real-IP from CDN ranges is no longer trusted (upstream #6081). Set NPM_CDN_REAL_IP=yes if NPM sits behind a CDN that sends X-Real-IP."
+    fi
+fi
+
 # v1.3.5: new peer secret per install/update, root-only (NPM 2.17 rate limit)
 _PEER_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 [[ ${#_PEER_SECRET} -eq 64 ]] || die "Failed to generate the backend peer secret"
@@ -3264,6 +3300,7 @@ new = set(lines(sys.argv[2]))
 # v1.3.5: maps moved to conf.d/include/proxy-variables.conf
 new |= {"map $http_x_forwarded_proto $x_forwarded_proto {", "map $http_x_forwarded_scheme $x_forwarded_scheme {",
         "map $host $forward_scheme {", "http http;", "https https;", "default $scheme;", "default http;"}
+new.add("include /etc/nginx/conf.d/include/ip_ranges[.]conf;")  # v1.3.10: own warning
 for l in lines(sys.argv[1]):
     if l not in new:
         print("      " + l)

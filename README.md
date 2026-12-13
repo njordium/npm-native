@@ -75,6 +75,10 @@ On Debian and Ubuntu, nginx is installed from the official [nginx.org](https://n
 
 Alpine always uses Alpine's nginx package.
 
+### Real client IP
+
+`X-Real-IP` is trusted from local subnets (10/8, 172.16/12, 192.168/16) only. Since v1.3.10 the CDN ranges NPM fetches (CloudFront, Cloudflare) are no longer trusted, since anyone can send the header through a CDN and pass IP access lists (upstream #6081). Set `NPM_CDN_REAL_IP=yes` if NPM sits behind a CDN that sends `X-Real-IP`.
+
 ## Usage
 
 ```
