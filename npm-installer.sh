@@ -4,6 +4,10 @@
 #  No Docker  |  SQLite  |  Systemd / OpenRC  |  Team Njordium
 #  Script Authors: Kim Haverblad & Tommy Jansson
 #
+#  v1.3.11 — certbot venv: upgrade dependencies too (old urllib3/certifi/idna
+#    with CVEs); minimatch override ^11.0.8 (archiver, 2 advisories);
+#    certbot version read from its own line (not python3.14 path).
+#
 #  v1.3.10 — CDN ranges no longer trusted for X-Real-IP (upstream #6081),
 #    NPM_CDN_REAL_IP=yes keeps them; tar override ^8.1.8 (#6132);
 #    fix SIGPIPE abort in the backup inventory; Alpine stream.conf not reported.
@@ -106,7 +110,7 @@ fi
 # ---------------------------------------------------------------------------
 # NPM_VERSION: auto-resolved to latest GitHub release unless overridden.
 # The resolved version is shown in the splash and confirmed before install.
-SCRIPT_VERSION="1.3.10"          # installer script version
+SCRIPT_VERSION="1.3.11"          # installer script version
 NPM_VERSION="${NPM_VERSION:-}"   # empty = auto-detect latest
 NODE_MAJOR="${NODE_MAJOR:-22}"
 NPM_HOME="${NPM_HOME:-/opt/nginx-proxy-manager}"
@@ -1014,7 +1018,8 @@ if [[ "${INSTALL_MODE}" == "verify" ]]; then
 
     # Certbot virtualenv — required for DNS challenge certificate requests
     if [[ -f "/opt/certbot/bin/activate" ]]; then
-        _CB_VER=$(/opt/certbot/bin/certbot --version 2>&1 | grep -oP '[\d.]+' | head -1 || true)
+        # v1.3.11: read the "certbot X.Y.Z" line (cryptography 51 warnings come first)
+        _CB_VER=$(/opt/certbot/bin/certbot --version 2>&1 | sed -n 's/^certbot \([0-9.]*\).*/\1/p')
         _pok  "certbot venv         /opt/certbot (v${_CB_VER}) ${G_DASH} DNS plugins will install correctly"
         # v1.3.5: certbot behind PyPI, or broken plugin deps after an upgrade
         _CB_PYPI=$(curl -fsS --max-time 10 https://pypi.org/pypi/certbot/json 2>/dev/null \
@@ -1869,7 +1874,8 @@ python3 -m venv /opt/certbot
 vrun /opt/certbot/bin/pip install --quiet --upgrade pip
 # v1.3.5: --upgrade, otherwise certbot stays at the first-installed version.
 # NPM reinstalls DNS plugins at start pinned to the new CERTBOT_VERSION.
-vrun /opt/certbot/bin/pip install --quiet --upgrade certbot
+# v1.3.11: eager, so certbot's deps (urllib3, certifi, idna...) get security fixes too
+vrun /opt/certbot/bin/pip install --quiet --upgrade --upgrade-strategy eager certbot
 _CB_CHK=$(/opt/certbot/bin/pip check 2>&1) || warn "certbot venv pip check: $(echo "${_CB_CHK}" | head -3 | tr '\n' ' ')"
 log "certbot virtualenv ready: $(/opt/certbot/bin/certbot --version 2>&1)"
 
@@ -1880,7 +1886,7 @@ log "certbot virtualenv ready: $(/opt/certbot/bin/certbot --version 2>&1)"
 # substitutes the literal string "undefined" and pip rejects the resulting
 # requirement ("Invalid requirement: 'acme==undefined'"). The Docker image
 # sets CERTBOT_VERSION at build time; a native install has to do it here.
-_CERTBOT_VER=$(/opt/certbot/bin/certbot --version 2>&1 | grep -oP '\d+\.\d+\.\d+' | head -1 || true)
+_CERTBOT_VER=$(/opt/certbot/bin/certbot --version 2>&1 | sed -n 's/^certbot \([0-9.]*\).*/\1/p')
 if [[ -n "${_CERTBOT_VER}" ]]; then
     info "certbot version detected: ${_CERTBOT_VER} (exported to the service as CERTBOT_VERSION)"
 else
@@ -2738,11 +2744,13 @@ onlyBuiltDependencies:
 #   glob v7/v10  -> v11 (security-deprecated by upstream maintainer)
 #   rimraf v3/v4 -> v6  (deprecated)
 #   tar v6       -> v7  (deprecated; sqlite3@6 drops the chain naturally)
+#   minimatch ^11.0.8 (v1.3.11, archiver>readdir-glob: GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4)
 #   tar ^8.1.8 (v1.3.10, upstream #6132: CVEs fixed in 8.x; has CJS, Node 22+)
 overrides:
   glob: ^11.0.0
   rimraf: ^6.0.0
   tar: ^8.1.8
+  "readdir-glob>minimatch": ^11.0.8
 
 # v1.1.16: suppress noise for transitively-pulled deprecated packages with
 # no working replacement (they are deep inside the bcrypt / sqlite3 /
