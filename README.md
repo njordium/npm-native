@@ -245,7 +245,7 @@ The script builds NPM entirely from source:
 1. **System packages** -- curl, git, nginx, certbot, build-essential, jq, rsync, sqlite3
 2. **Node.js 22 LTS** -- via NodeSource repository (includes npm)
 3. **Source clone** -- shallow git clone of the target NPM release tag
-4. **Frontend build** -- `pnpm install -> pnpm upgrade -> pnpm build` (React/Vite). pnpm fetch tunables raise the registry timeout to 5 min and retries to 5; install calls are wrapped in a 3-attempt exponential-backoff retry to survive transient ECONNRESET / fetch timeouts.
+4. **Frontend build** -- `pnpm import` (upstream yarn.lock) `-> pnpm install --frozen-lockfile -> pnpm build` (React/Vite), so the UI uses the same library versions as the official Docker image; without a usable yarn.lock it falls back to `pnpm install -> pnpm upgrade`. pnpm fetch tunables raise the registry timeout to 5 min and retries to 5; install calls are wrapped in a 3-attempt exponential-backoff retry to survive transient ECONNRESET / fetch timeouts.
 5. **Backend assembly** -- copies backend to `/opt/nginx-proxy-manager/`, installs production dependencies, rebuilds native addons (bcrypt, better-sqlite3)
 6. **nginx config** -- self-contained config with the custom variable maps (`$x_forwarded_scheme`, `$x_forwarded_proto`) that NPM's templates require
 7. **systemd service** -- installs and enables `nginx-proxy-manager.service`, starts on boot, polls `/api/` until it returns `{status:OK}` (catches silent knex migration failures)
