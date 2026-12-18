@@ -4,6 +4,9 @@
 #  No Docker  |  SQLite  |  Systemd / OpenRC  |  Team Njordium
 #  Script Authors: Kim Haverblad & Tommy Jansson
 #
+#  v1.3.12 — frontend built from upstream yarn.lock (no pnpm upgrade):
+#    Tabler 1.8 clipped the proxy host row menu; same UI as Docker now.
+#
 #  v1.3.11 — certbot venv: upgrade dependencies too (old urllib3/certifi/idna
 #    with CVEs); minimatch override ^11.0.8 (archiver, 2 advisories);
 #    certbot version read from its own line (not python3.14 path).
@@ -110,7 +113,7 @@ fi
 # ---------------------------------------------------------------------------
 # NPM_VERSION: auto-resolved to latest GitHub release unless overridden.
 # The resolved version is shown in the splash and confirmed before install.
-SCRIPT_VERSION="1.3.11"          # installer script version
+SCRIPT_VERSION="1.3.12"          # installer script version
 NPM_VERSION="${NPM_VERSION:-}"   # empty = auto-detect latest
 NODE_MAJOR="${NODE_MAJOR:-22}"
 NPM_HOME="${NPM_HOME:-/opt/nginx-proxy-manager}"
@@ -2065,10 +2068,9 @@ cd "${NPM_TMP}/frontend"
 # ── Install pnpm ─────────────────────────────────────────────────────────────
 # NPM 2.12+ uses pnpm as its package manager. Older releases used npm, but
 # they also have known CVEs (CVE-2024-46256, CVE-2024-46257 in 2.11.x).
-# The community-proven build sequence for all current NPM releases is:
-#   pnpm install → pnpm upgrade → pnpm run build
-# 'pnpm upgrade' is essential: it resolves any GitHub-pinned or stale deps
-# (resolves any stale, pinned, or incompatible dependencies automatically).
+# Build sequence: pnpm import (upstream yarn.lock) → pnpm install
+# --frozen-lockfile → pnpm run build. Fallback without yarn.lock:
+# pnpm install → pnpm upgrade.
 # ---------------------------------------------------------------------------
 info "Installing build tools and pnpm..."
 # node-gyp is required for bcrypt 6.x and other native C++ addons
@@ -2213,18 +2215,19 @@ info "Installing frontend dependencies..."
 # (e.g. react-intl@8.x deprecated by upstream). These are informational only
 # and don't affect functionality. In verbose mode, full output is shown.
 # v1.1.13: wrapped with retry helper to survive transient registry blips.
-if ${VERBOSE}; then
-    _pnpm_install_with_retry pnpm install
+# v1.3.12: use upstream yarn.lock (same UI as the Docker image); pnpm upgrade
+# pulled Tabler 1.8, which clips the row menu. Old path only as fallback.
+_pn_quiet=(--reporter=silent); ${VERBOSE} && _pn_quiet=()
+if [[ -f yarn.lock ]] && pnpm import "${_pn_quiet[@]}" >/dev/null 2>&1 \
+    && _pnpm_install_with_retry pnpm install --frozen-lockfile "${_pn_quiet[@]}"; then
+    info "frontend deps from upstream yarn.lock (@tabler/core $(jq -r .version node_modules/@tabler/core/package.json 2>/dev/null))"
 else
-    _pnpm_install_with_retry pnpm install --reporter=silent
+    warn "upstream yarn.lock not usable ${G_DASH} resolving latest compatible versions"
+    rm -f pnpm-lock.yaml
+    _pnpm_install_with_retry pnpm install "${_pn_quiet[@]}"
+    _pnpm_install_with_retry pnpm upgrade "${_pn_quiet[@]}"
 fi
-
-info "Upgrading frontend dependencies to latest compatible versions..."
-if ${VERBOSE}; then
-    _pnpm_install_with_retry pnpm upgrade
-else
-    _pnpm_install_with_retry pnpm upgrade --reporter=silent
-fi
+unset _pn_quiet
 
 # ---------------------------------------------------------------------------
 # Patch: generate missing locale JSON stubs

@@ -493,10 +493,10 @@ prechecks_recover_native() {
         db_size=$(du -h "${staging}/${DATA_SUBDIR}/database.sqlite" | cut -f1)
         _pok  "Database: SQLite — database.sqlite present (${db_size})"
         (( pass++ )) || true
-    elif [[ -d "${staging}/db-dump" ]] && \\
-         find "${staging}/db-dump" -name "*.sql" -maxdepth 1 | grep -q .; then
+    elif [[ -d "${staging}/db-dump" ]] && \
+         find "${staging}/db-dump" -maxdepth 1 -name "*.sql" | grep -q .; then
         local dump_file
-        dump_file=$(find "${staging}/db-dump" -name "*.sql" -maxdepth 1 | head -1)
+        dump_file=$(find "${staging}/db-dump" -maxdepth 1 -name "*.sql" | head -1)
         local dump_size
         dump_size=$(du -h "${dump_file}" | cut -f1)
         _pok  "Database: MySQL/Postgres dump found in db-dump/ ($(basename "${dump_file}"), ${dump_size})"
