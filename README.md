@@ -81,7 +81,7 @@ Alpine always uses Alpine's nginx package.
 
 ### Hide the server
 
-The nginx version is never shown (`server_tokens off`). `NPM_HIDE_SERVER=yes` also removes the `Server: nginx` header (headers-more module) and the "nginx" line on nginx's own error pages (`sub_filter`). The setting is kept on `--update`; `NPM_HIDE_SERVER=no` removes it.
+The nginx version is never shown (`server_tokens off`). `NPM_HIDE_SERVER=yes` also removes the `Server: nginx` header (headers-more module) and the "nginx" line on nginx's own error pages (`sub_filter`). The setting is applied by `--update` (not by `--verify`) and kept on later updates; `NPM_HIDE_SERVER=no` removes it.
 
 ```bash
 sudo NPM_HIDE_SERVER=yes bash npm-installer.sh --update

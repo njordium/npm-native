@@ -4,6 +4,8 @@
 #  No Docker  |  SQLite  |  Systemd / OpenRC  |  Team Njordium
 #  Script Authors: Kim Haverblad & Tommy Jansson
 #
+#  v1.3.14 — verify reports NPM_HIDE_SERVER also when off or not applied.
+#
 #  v1.3.13 — NPM_HIDE_SERVER=yes: no Server header (headers-more; built
 #    from source + apt hook on nginx.org), no "nginx" on error pages.
 #
@@ -116,7 +118,7 @@ fi
 # ---------------------------------------------------------------------------
 # NPM_VERSION: auto-resolved to latest GitHub release unless overridden.
 # The resolved version is shown in the splash and confirmed before install.
-SCRIPT_VERSION="1.3.13"          # installer script version
+SCRIPT_VERSION="1.3.14"          # installer script version
 NPM_VERSION="${NPM_VERSION:-}"   # empty = auto-detect latest
 NODE_MAJOR="${NODE_MAJOR:-22}"
 NPM_HOME="${NPM_HOME:-/opt/nginx-proxy-manager}"
@@ -1270,6 +1272,12 @@ if [[ "${INSTALL_MODE}" == "verify" ]]; then
                 _pwarn "headers-more         apt hook missing ${G_DASH} an nginx upgrade can break the module (run --update)"
             fi
         fi
+        [[ "${NPM_HIDE_SERVER}" == no ]] && _pwarn "Server header        NPM_HIDE_SERVER=no ${G_DASH} run --update to show it again"
+    # v1.3.14: report the off state too
+    elif [[ "${NPM_HIDE_SERVER}" == yes ]]; then
+        _pwarn "Server header        NPM_HIDE_SERVER=yes not applied yet ${G_DASH} run --update"
+    else
+        _pok  "Server header        \"nginx\" sent, no version (NPM_HIDE_SERVER=yes + --update hides it)"
     fi
     _TAR_V=$(find "${NPM_HOME}/backend/node_modules" -path '*/node_modules/tar/package.json' -exec grep -hm1 -oP '"version":\s*"\K[0-9.]+' {} + 2>/dev/null | sort -V | head -1 || true)
     if [[ -z "${_TAR_V}" ]]; then :
