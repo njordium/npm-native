@@ -79,6 +79,16 @@ Alpine always uses Alpine's nginx package.
 
 `X-Real-IP` is trusted from local subnets (10/8, 172.16/12, 192.168/16) only. Since v1.3.10 the CDN ranges NPM fetches (CloudFront, Cloudflare) are no longer trusted, since anyone can send the header through a CDN and pass IP access lists (upstream #6081). Set `NPM_CDN_REAL_IP=yes` if NPM sits behind a CDN that sends `X-Real-IP`.
 
+### Hide the server
+
+The nginx version is never shown (`server_tokens off`). `NPM_HIDE_SERVER=yes` also removes the `Server: nginx` header (headers-more module) and the "nginx" line on nginx's own error pages (`sub_filter`). The setting is kept on `--update`; `NPM_HIDE_SERVER=no` removes it.
+
+```bash
+sudo NPM_HIDE_SERVER=yes bash npm-installer.sh --update
+```
+
+Debian/Ubuntu OS nginx and Alpine use the distro's headers-more package. nginx.org has none, so the installer builds the module from source (gcc, make, pcre2/zlib headers are installed) and adds an apt hook (`/etc/apt/apt.conf.d/80npm-headers-more`) that rebuilds it before an nginx upgrade is unpacked. If a build fails, the header comes back and nginx keeps running; `--verify` reports it.
+
 ## Usage
 
 ```

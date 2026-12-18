@@ -4,6 +4,9 @@
 #  No Docker  |  SQLite  |  Systemd / OpenRC  |  Team Njordium
 #  Script Authors: Kim Haverblad & Tommy Jansson
 #
+#  v1.3.13 — NPM_HIDE_SERVER=yes: no Server header (headers-more; built
+#    from source + apt hook on nginx.org), no "nginx" on error pages.
+#
 #  v1.3.12 — frontend built from upstream yarn.lock (no pnpm upgrade):
 #    Tabler 1.8 clipped the proxy host row menu; same UI as Docker now.
 #
@@ -113,7 +116,7 @@ fi
 # ---------------------------------------------------------------------------
 # NPM_VERSION: auto-resolved to latest GitHub release unless overridden.
 # The resolved version is shown in the splash and confirmed before install.
-SCRIPT_VERSION="1.3.12"          # installer script version
+SCRIPT_VERSION="1.3.13"          # installer script version
 NPM_VERSION="${NPM_VERSION:-}"   # empty = auto-detect latest
 NODE_MAJOR="${NODE_MAJOR:-22}"
 NPM_HOME="${NPM_HOME:-/opt/nginx-proxy-manager}"
@@ -136,6 +139,13 @@ LE_PRUNE="/usr/local/sbin/npm-certbot-prune"
 NPM_NGINX_SOURCE="${NPM_NGINX_SOURCE:-auto}"
 # v1.3.10: yes = trust NPM's CDN ranges (ip_ranges.conf) for X-Real-IP (upstream #6081)
 NPM_CDN_REAL_IP="${NPM_CDN_REAL_IP:-no}"
+# v1.3.13: yes = no Server header, no "nginx" on nginx's error pages.
+# Unset = keep the current state on --update; no = remove.
+NPM_HIDE_SERVER="${NPM_HIDE_SERVER:-}"
+HIDE_CONF="/etc/nginx/npm-hide-server.conf"
+HM_TOOL="/usr/local/sbin/npm-headers-more"
+HM_APT="/etc/apt/apt.conf.d/80npm-headers-more"
+HM_DIR="/usr/local/lib/npm-native"
 INSTALL_MODE=""   # fresh | update | verify  (set by mode selection below)
 VERBOSE=false     # true = show all step output, false = quiet (main steps only)
 
@@ -355,6 +365,114 @@ _nginx_worker_user() {
     local u
     u=$(awk '$1=="user"{sub(/;$/,"",$2); print $2; exit}' /etc/nginx/nginx.conf 2>/dev/null || true)
     echo "${u:-${NGINX_USER}}"
+}
+# v1.3.13: NPM_HIDE_SERVER. headers-more clears the Server header; sub_filter
+# drops the "nginx" line from nginx's own error pages. nginx.org has no
+# headers-more package: built from source, rebuilt by an apt hook on upgrades.
+_hide_off() { sed -i 's|^more_clear_headers|#more_clear_headers|' "${HIDE_CONF}" 2>/dev/null || true; }
+_setup_hide_server() {
+    [[ -z "${NPM_HIDE_SERVER}" && -f "${HIDE_CONF}" ]] && NPM_HIDE_SERVER=yes
+    if [[ "${NPM_HIDE_SERVER}" != yes ]]; then
+        [[ -f "${HIDE_CONF}" ]] && info "NPM_HIDE_SERVER=${NPM_HIDE_SERVER:-no}: Server header shown again"
+        rm -f "${HIDE_CONF}" "${HM_TOOL}" "${HM_APT}" /etc/nginx/modules-enabled/50-npm-headers-more.conf
+        rm -rf "${HM_DIR}"
+        return 0
+    fi
+    printf '# npm-native: NPM_HIDE_SERVER=yes (written by npm-installer.sh)\nmore_clear_headers Server;\n' > "${HIDE_CONF}"
+    if nginx -V 2>&1 | grep -q http_sub_module; then
+        printf "sub_filter '<hr><center>nginx</center>' '';\nsub_filter_last_modified on;\n" >> "${HIDE_CONF}"
+    fi
+    if _is_alpine; then
+        _pkg_install nginx-mod-http-headers-more || { _hide_off; warn "nginx-mod-http-headers-more not installed ${G_DASH} Server header still sent"; }
+        return 0
+    fi
+    if ! _nginx_is_org; then
+        rm -f "${HM_TOOL}" "${HM_APT}" /etc/nginx/modules-enabled/50-npm-headers-more.conf
+        rm -rf "${HM_DIR}"
+        _pkg_install libnginx-mod-http-headers-more-filter || { _hide_off; warn "libnginx-mod-http-headers-more-filter not installed ${G_DASH} Server header still sent"; }
+        return 0
+    fi
+    _pkg_install gcc make libc6-dev libpcre2-dev zlib1g-dev || true
+    cat > "${HM_TOOL}" <<'HMTOOL'
+#!/bin/bash
+# npm-native: headers-more for nginx.org nginx (NPM_HIDE_SERVER=yes)
+# build: for the installed nginx | apt-pre: for an nginx .deb about to be
+# installed | apt-post: fix up after dpkg. On failure the Server header
+# comes back; nginx keeps working.
+HM_VER=0.42
+HM_SHA=6f0e023e40149b19c8f9548a648ac53ac010e27829aee109abe88106609c041f
+DIR=/usr/local/lib/npm-native
+SO=${DIR}/ngx_http_headers_more_filter_module.so
+LOAD=/etc/nginx/modules-enabled/50-npm-headers-more.conf
+CONF=/etc/nginx/npm-hide-server.conf
+log() { echo "npm-headers-more: $*" >&2; logger -t npm-headers-more "$*" 2>/dev/null || true; }
+built() { cat "${SO}.version" 2>/dev/null; }
+nginx_ver() { nginx -v 2>&1 | sed -n 's|^nginx version: nginx/||p'; }
+state() {
+    if [[ $1 == on ]]; then
+        mkdir -p "${LOAD%/*}"; printf 'load_module %s;\n' "${SO}" > "${LOAD}"
+        sed -i 's|^#more_clear_headers|more_clear_headers|' "${CONF}"
+    else
+        rm -f "${LOAD}"; sed -i 's|^more_clear_headers|#more_clear_headers|' "${CONF}"
+    fi
+}
+build() {
+    local v=$1 t rc=1
+    [[ -f ${SO} && $(built) == "${v}-${HM_VER}" ]] && return 0
+    t=$(mktemp -d) || return 1
+    if cd "${t}" \
+        && curl -fsSL --max-time 120 -o n.tgz "https://nginx.org/download/nginx-${v}.tar.gz" \
+        && curl -fsSL --max-time 120 -o h.tgz "https://github.com/openresty/headers-more-nginx-module/archive/refs/tags/v${HM_VER}.tar.gz" \
+        && echo "${HM_SHA}  h.tgz" | sha256sum -c --quiet \
+        && tar xzf n.tgz && tar xzf h.tgz && cd "nginx-${v}" \
+        && ./configure --with-compat --add-dynamic-module="../headers-more-nginx-module-${HM_VER}" >/dev/null \
+        && make -j"$(nproc)" modules >/dev/null \
+        && mkdir -p "${DIR}" && install -m 644 objs/ngx_http_headers_more_filter_module.so "${SO}.new" \
+        && mv "${SO}.new" "${SO}" && echo "${v}-${HM_VER}" > "${SO}.version"; then
+        rc=0; log "built for nginx ${v}"
+    else
+        log "build for nginx ${v} failed"
+    fi
+    cd / && rm -rf "${t}"
+    return ${rc}
+}
+[[ -f ${CONF} ]] || exit 0
+case "${1:-}" in
+    build)
+        v=$(nginx_ver)
+        if build "${v}"; then state on; else state off; exit 1; fi ;;
+    apt-pre)
+        deb=""
+        while read -r f; do
+            [[ ${f} == *.deb && $(dpkg-deb -f "${f}" Package 2>/dev/null) == nginx ]] && deb=${f}
+        done
+        [[ -n ${deb} ]] || exit 0
+        dpkg-deb -f "${deb}" Maintainer | grep -qi 'nginx packaging' || { state off; exit 0; }
+        v=$(dpkg-deb -f "${deb}" Version); v=${v%%-*}
+        if build "${v}"; then state on; else state off; log "Server header shown until the next successful build"; fi ;;
+    apt-post)
+        v=$(nginx_ver); [[ -n ${v} ]] || exit 0
+        re=""
+        if [[ $(built) != "${v}-${HM_VER}" || ! -f ${LOAD} ]]; then
+            if build "${v}"; then state on; else state off; fi
+            re=1
+        fi
+        # nginx.org does not restart on upgrade: the old binary can't load the new module
+        p=$(cat /run/nginx.pid 2>/dev/null)
+        [[ -f ${LOAD} && -n ${p} && $(readlink "/proc/${p}/exe") == *"(deleted)" ]] && re=1
+        if [[ -n ${re} ]] && nginx -t -q 2>/dev/null && systemctl restart nginx; then
+            log "nginx restarted (new binary or module)"
+        fi ;;
+    *) echo "usage: $0 build|apt-pre|apt-post" >&2; exit 2 ;;
+esac
+HMTOOL
+    chmod 755 "${HM_TOOL}"
+    cat > "${HM_APT}" <<HMAPT
+// npm-native (NPM_HIDE_SERVER=yes): rebuild headers-more when nginx.org nginx is upgraded
+DPkg::Pre-Install-Pkgs { "${HM_TOOL} apt-pre || true"; };
+DPkg::Post-Invoke { "${HM_TOOL} apt-post || true"; };
+HMAPT
+    "${HM_TOOL}" build || warn "headers-more build failed ${G_DASH} Server header still sent (retry: ${HM_TOOL} build)"
 }
 # temp files are removed after each request; older than a day = left by a crash
 _stale_temp_files() {
@@ -1129,6 +1247,29 @@ if [[ "${INSTALL_MODE}" == "verify" ]]; then
         fi
     else
         _pok  "real IP              only local subnets trusted for X-Real-IP"
+    fi
+    # v1.3.13: NPM_HIDE_SERVER
+    if [[ -f "${HIDE_CONF}" ]]; then
+        _SRV_HDR=$(curl -sI --max-time 5 "http://127.0.0.1:${ADMIN_PORT}/" 2>/dev/null | grep -i '^server:' | tr -d '\r' || true)
+        if [[ -z "${_SRV_HDR}" ]]; then
+            _pok  "Server header        hidden (NPM_HIDE_SERVER=yes)"
+        elif _nginx_is_org && [[ -x "${HM_TOOL}" ]]; then
+            _pfail "Server header        still sent (${_SRV_HDR}) ${G_DASH} headers-more not loaded, run: ${HM_TOOL} build"
+        else
+            _pfail "Server header        still sent (${_SRV_HDR}) ${G_DASH} headers-more not loaded (run --update)"
+        fi
+        if curl -s --max-time 5 -H 'Host:' "http://127.0.0.1:${ADMIN_PORT}/" 2>/dev/null | grep -q '<center>nginx</center>'; then
+            _pwarn "error pages          nginx's own error pages still show \"nginx\""
+        else
+            _pok  "error pages          no \"nginx\" on nginx's own error pages"
+        fi
+        if _nginx_is_org; then
+            if [[ -f "${HM_APT}" && -x "${HM_TOOL}" ]]; then
+                _pok  "headers-more         built for nginx $(cat "${HM_DIR}/ngx_http_headers_more_filter_module.so.version" 2>/dev/null || echo '?'), apt hook present"
+            else
+                _pwarn "headers-more         apt hook missing ${G_DASH} an nginx upgrade can break the module (run --update)"
+            fi
+        fi
     fi
     _TAR_V=$(find "${NPM_HOME}/backend/node_modules" -path '*/node_modules/tar/package.json' -exec grep -hm1 -oP '"version":\s*"\K[0-9.]+' {} + 2>/dev/null | sort -V | head -1 || true)
     if [[ -z "${_TAR_V}" ]]; then :
@@ -3157,6 +3298,7 @@ http {
     tcp_nodelay on;
     keepalive_timeout 90s;
     server_tokens off;
+    include /etc/nginx/npm-hide-server[.]conf;
     client_max_body_size 0;
     proxy_read_timeout 90s;
     proxy_send_timeout 90s;
@@ -3473,6 +3615,8 @@ if [[ -n "${_GONE_FILES}" ]]; then
     warn "Removed from /etc/nginx and not recreated (backup: ${NGINX_BACKUP:-/var/backups/etc-nginx.bak-*.tar.gz}):"
     echo -n "${_GONE_FILES}"
 fi
+
+_setup_hide_server
 
 nginx -t &>/dev/null || die "nginx config test failed ${G_DASH} run: nginx -t for details."
 
