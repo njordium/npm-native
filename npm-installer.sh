@@ -4,6 +4,8 @@
 #  No Docker  |  SQLite  |  Systemd / OpenRC  |  Team Njordium
 #  Script Authors: Kim Haverblad & Tommy Jansson
 #
+#  v1.3.15 — NPM_HIDE_SERVER=yes also removes X-Powered-By from backends.
+#
 #  v1.3.14 — verify reports NPM_HIDE_SERVER also when off or not applied.
 #
 #  v1.3.13 — NPM_HIDE_SERVER=yes: no Server header (headers-more; built
@@ -118,7 +120,7 @@ fi
 # ---------------------------------------------------------------------------
 # NPM_VERSION: auto-resolved to latest GitHub release unless overridden.
 # The resolved version is shown in the splash and confirmed before install.
-SCRIPT_VERSION="1.3.14"          # installer script version
+SCRIPT_VERSION="1.3.15"          # installer script version
 NPM_VERSION="${NPM_VERSION:-}"   # empty = auto-detect latest
 NODE_MAJOR="${NODE_MAJOR:-22}"
 NPM_HOME="${NPM_HOME:-/opt/nginx-proxy-manager}"
@@ -380,7 +382,8 @@ _setup_hide_server() {
         rm -rf "${HM_DIR}"
         return 0
     fi
-    printf '# npm-native: NPM_HIDE_SERVER=yes (written by npm-installer.sh)\nmore_clear_headers Server;\n' > "${HIDE_CONF}"
+    # v1.3.15: X-Powered-By too (Express, PHP backends)
+    printf '# npm-native: NPM_HIDE_SERVER=yes (written by npm-installer.sh)\nmore_clear_headers Server X-Powered-By;\n' > "${HIDE_CONF}"
     if nginx -V 2>&1 | grep -q http_sub_module; then
         printf "sub_filter '<hr><center>nginx</center>' '';\nsub_filter_last_modified on;\n" >> "${HIDE_CONF}"
     fi
@@ -1255,6 +1258,11 @@ if [[ "${INSTALL_MODE}" == "verify" ]]; then
         _SRV_HDR=$(curl -sI --max-time 5 "http://127.0.0.1:${ADMIN_PORT}/" 2>/dev/null | grep -i '^server:' | tr -d '\r' || true)
         if [[ -z "${_SRV_HDR}" ]]; then
             _pok  "Server header        hidden (NPM_HIDE_SERVER=yes)"
+            if grep -q '^more_clear_headers.*X-Powered-By' "${HIDE_CONF}"; then
+                _pok  "X-Powered-By         removed from backend responses"
+            else
+                _pwarn "X-Powered-By         still passed through from backends (run --update)"
+            fi
         elif _nginx_is_org && [[ -x "${HM_TOOL}" ]]; then
             _pfail "Server header        still sent (${_SRV_HDR}) ${G_DASH} headers-more not loaded, run: ${HM_TOOL} build"
         else
